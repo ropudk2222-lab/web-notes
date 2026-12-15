@@ -660,6 +660,93 @@ async function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// ---------- 匯出成圖片 / PDF ----------
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+const safeName = (s) => (s || 'notes').replace(/[\\/:*?"<>|]/g, '_');
+const toBlob = (c, type, q) => new Promise((res) => c.toBlob(res, type, q));
+
+// 把一頁的筆跡畫成白底的完整圖片（尺寸跟目前視窗一樣，解析度 2 倍）
+async function renderPage(id) {
+  const sts = id === pageId ? strokes : ((await dbGet('pages', id)) || {}).strokes || [];
+  const w = window.innerWidth, h = window.innerHeight, k = 2;
+  const c = document.createElement('canvas');
+  c.width = w * k; c.height = h * k;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, c.width, c.height);
+  x.scale(k, k);
+  for (const s of sts) drawStroke(s, x);
+  return c;
+}
+
+async function exportPng() {
+  await saveNow();
+  const c = await renderPage(pageId);
+  downloadBlob(await toBlob(c, 'image/png'), `${safeName(nb.name)}-第${pageIndex() + 1}頁-${stamp()}.png`);
+}
+
+// 簡易 PDF：每頁放一張 JPEG（不需要外部套件，離線也能用）
+async function exportPdf() {
+  await saveNow();
+  setStatus('製作 PDF…');
+  const enc = new TextEncoder();
+  const parts = [];
+  const offsets = [];
+  let len = 0;
+  const push = (d) => { const b = typeof d === 'string' ? enc.encode(d) : d; parts.push(b); len += b.length; };
+  const obj = (n, body) => { offsets[n] = len; push(`${n} 0 obj\n`); body(); push('\nendobj\n'); };
+
+  const ids = nb.pageIds.slice();
+  const pw = 595.28, ph = +(pw * window.innerHeight / window.innerWidth).toFixed(2);
+  const imgs = [];
+  for (const id of ids) {
+    const c = await renderPage(id);
+    imgs.push({ data: new Uint8Array(await (await toBlob(c, 'image/jpeg', 0.92)).arrayBuffer()), w: c.width, h: c.height });
+  }
+
+  // 物件編號：1 目錄、2 頁面樹；第 i 頁用 3+3i（頁面）、4+3i（內容）、5+3i（圖片）
+  push('%PDF-1.4\n');
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => push(`<< /Type /Pages /Count ${ids.length} /Kids [${ids.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] >>`));
+  imgs.forEach((im, i) => {
+    const p = 3 + 3 * i;
+    obj(p, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${p + 2} 0 R >> >> /Contents ${p + 1} 0 R >>`));
+    const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(p + 1, () => push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
+    obj(p + 2, () => {
+      push(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.data.length} >>\nstream\n`);
+      push(im.data);
+      push('\nendstream');
+    });
+  });
+  const total = 3 + 3 * ids.length;
+  const xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let n = 1; n < total; n++) push(String(offsets[n]).padStart(10, '0') + ' 00000 n \n');
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+
+  downloadBlob(new Blob(parts, { type: 'application/pdf' }), `${safeName(nb.name)}-${stamp()}.pdf`);
+  setStatus('PDF 已匯出 ✓');
+}
+
+$('exportPng').addEventListener('click', () => exportPng().catch((e) => { setStatus('匯出失敗！', true); console.error(e); }));
+$('exportPdf').addEventListener('click', () => exportPdf().catch((e) => { setStatus('匯出失敗！', true); console.error(e); }));
+
 function validStrokes(list) {
   return Array.isArray(list) && list.every((s) =>
     s && typeof s.color === 'string' && typeof s.width === 'number' &&
