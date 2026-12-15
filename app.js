@@ -991,8 +991,8 @@ function drawChordsPage(c, m) {
   c.restore();
 }
 
-// ---------- M4：PDF 樂譜（PDF.js，第一次使用需要網路） ----------
-const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
+// ---------- M4：PDF 樂譜（PDF.js，已放在 vendor/ 供離線使用） ----------
+const PDFJS_BASE = 'vendor/';
 let pdfjsPromise = null;
 const pdfDocs = new Map();   // fileId -> Promise<PDFDocumentProxy>
 const bmpCache = new Map();  // 'fileId:num' -> Promise<canvas>（最近用過的 3 頁）
@@ -1004,7 +1004,7 @@ function loadPdfJs() {
       const el = document.createElement('script');
       el.src = PDFJS_BASE + 'pdf.min.js';
       el.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.js'; resolve(window.pdfjsLib); };
-      el.onerror = () => { pdfjsPromise = null; reject(new Error('無法載入 PDF.js（需要網路）')); };
+      el.onerror = () => { pdfjsPromise = null; reject(new Error('無法載入 PDF.js')); };
       document.head.appendChild(el);
     });
   }

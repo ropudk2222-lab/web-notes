@@ -55,8 +55,8 @@
 - [ ] 驗收：在 iPad 上匯入一份 PDF 譜、寫字、縮放、套索移動
 
 ### M5：上線
-- [ ] 部署到 GitHub Pages
-- [ ] 做成 PWA，加入主畫面、離線可用
+- [ ] 部署到 GitHub Pages（repo → Settings → Pages → Branch: main / root）
+- [x] 做成 PWA，加入主畫面、離線可用（manifest、Service Worker、圖示；PDF.js 改放 vendor/ 本機）
 - [ ] 上課實測一週，記錄不便之處
 
 ## 四、風險
@@ -87,3 +87,6 @@
 | 2026-12-16 | M3 程式完成（多頁、多筆記本、縮圖側邊欄；備份升級為 v2），待實測驗收 |
 | 2026-12-16 | 新增匯出：目前頁面存成 PNG、整本筆記本存成 PDF（每頁一張 JPEG，無外部套件） |
 | 2026-12-16 | M4 程式完成（六線譜/和弦圖模板、PDF.js 匯入樂譜、套索、縮放平移；備份升級為 v3 含 PDF），待 iPad 實測驗收 |
+| 2026-12-16 | M5 程式完成（PWA：manifest、sw.js 離線快取、圖示；PDF.js 本機化），待 push 並開啟 GitHub Pages、iPad 實測 |
+
+> 更新網站後記得把 sw.js 的 VERSION 加一，並在 iPad 上重開 App 兩次才會換成新版。
