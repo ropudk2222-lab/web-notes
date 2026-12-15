@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>吉他課筆記</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="board"></canvas>
+
+<div id="toolbar">
+  <button id="pen" class="tool active" title="筆">✏️</button>
+  <button id="eraser" class="tool" title="橡皮擦（只擦畫過的部分）">🧽</button>
+  <button id="strokeEraser" class="tool" title="筆跡橡皮擦（碰到就刪整條）">❌</button>
+  <span class="sep"></span>
+  <div id="colors"></div>
+  <span class="sep"></span>
+  <span id="penSize" class="group">
+    <input id="width" type="range" min="1" max="40" step="0.5" value="3" title="筆的粗細">
+    <span id="widthDot"></span>
+  </span>
+  <span id="eraserSize" class="group" hidden>
+    <input id="eraserWidth" type="range" min="4" max="80" step="1" value="10" title="橡皮擦大小">
+    <span id="eraserDot"></span>
+  </span>
+  <span class="sep"></span>
+  <button id="undo" title="復原">↩︎</button>
+  <button id="redo" title="重做">↪︎</button>
+  <button id="clear" title="清除整頁">🗑</button>
+  <span class="sep"></span>
+  <label class="toggle" title="開啟後手指或滑鼠也能畫（桌機測試用）">
+    <input id="anyInput" type="checkbox"> 手指/滑鼠
+  </label>
+</div>
+
+<div id="ring"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
