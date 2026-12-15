@@ -26,6 +26,12 @@
     <span id="eraserDot"></span>
   </span>
   <span class="sep"></span>
+  <button id="sidebarBtn" title="筆記本與頁面列表">☰</button>
+  <button id="prevPage" title="上一頁">◀</button>
+  <span id="pageNum">1/1</span>
+  <button id="nextPage" title="下一頁">▶</button>
+  <button id="addPage" title="在後面新增一頁">＋</button>
+  <span class="sep"></span>
   <button id="undo" title="復原">↩︎</button>
   <button id="redo" title="重做">↪︎</button>
   <button id="clear" title="清除整頁">🗑</button>
@@ -38,6 +44,17 @@
   <label class="toggle" title="開啟後手指或滑鼠也能畫（桌機測試用）">
     <input id="anyInput" type="checkbox"> 手指/滑鼠
   </label>
+</div>
+
+<div id="sidebar" hidden>
+  <div class="sb-head">
+    <select id="nbSelect" title="切換筆記本"></select>
+    <button id="nbNew" title="新增筆記本">＋</button>
+    <button id="nbRename" title="重新命名筆記本">✎</button>
+    <button id="nbDelete" title="刪除筆記本">🗑</button>
+  </div>
+  <div id="thumbs"></div>
+  <button id="delPage" class="sb-foot">刪除目前這一頁</button>
 </div>
 
 <div id="ring"></div>

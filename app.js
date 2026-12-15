@@ -1,9 +1,10 @@
-// M1：能寫字的單頁 + M2：自動存檔（IndexedDB）與備份（JSON）
+// M1：書寫 + M2：自動存檔與備份 + M3：多頁與多筆記本
 // 資料模型：stroke = { tool, color, width, points: [[x, y, pressure], ...] }
 // 筆跡存成點列表（不是圖片），之後才能復原、擦除、縮放。
 
 const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
+const mainCtx = ctx;
 
 const COLORS = ['#111111', '#e53935', '#1e66f5', '#2e9d4a', '#f59e0b'];
 
@@ -41,7 +42,7 @@ function pointWidth(stroke, p) {
   return stroke.width;
 }
 
-function drawStroke(stroke) {
+function drawStroke(stroke, ctx = mainCtx) {
   const pts = stroke.points;
   if (!pts.length) return;
   ctx.strokeStyle = stroke.color;
@@ -343,23 +344,35 @@ for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
   document.addEventListener(ev, (e) => e.preventDefault());
 }
 document.addEventListener('touchmove', (e) => {
-  if (!e.target.closest('#toolbar')) e.preventDefault();
+  if (!e.target.closest('#toolbar, #sidebar')) e.preventDefault();
 }, { passive: false });
 
 
-// ---------- M2：儲存（IndexedDB） ----------
-// pages 資料表：{ id, background, strokes }。M3 做多頁時沿用同一張表。
+// ---------- M2/M3：儲存（IndexedDB） ----------
+// notebooks：{ id, name, createdAt, pageIds[], lastPageId }（pageIds 的順序就是頁面順序）
+// pages：{ id, notebookId, background, strokes }
 const DB_NAME = 'guitar-notes';
-const PAGE_ID = 'page-1';
+const LEGACY_PAGE_ID = 'page-1'; // M1/M2 時代的單頁
 let dbPromise = null;
 let saveTimer = null;
 let dirty = false;
 
+let notebooks = [];
+let nb = null;          // 目前筆記本
+let pageId = null;      // 目前頁面 id
+const thumbCache = new Map(); // pageId -> 縮圖 canvas
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+
 function openDB() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('pages', { keyPath: 'id' });
+      const req = indexedDB.open(DB_NAME, 2);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('notebooks')) db.createObjectStore('notebooks', { keyPath: 'id' });
+      };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -367,25 +380,20 @@ function openDB() {
   return dbPromise;
 }
 
-async function dbPut(page) {
+async function idb(store, mode, fn) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction('pages', 'readwrite');
-    tx.objectStore('pages').put(page);
-    tx.oncomplete = resolve;
+    const tx = db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(req && req.result);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
 }
-
-async function dbGet(id) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const req = db.transaction('pages').objectStore('pages').get(id);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
+const dbGet = (store, id) => idb(store, 'readonly', (s) => s.get(id));
+const dbPut = (store, obj) => idb(store, 'readwrite', (s) => s.put(obj));
+const dbDel = (store, id) => idb(store, 'readwrite', (s) => s.delete(id));
+const dbAll = (store) => idb(store, 'readonly', (s) => s.getAll());
 
 function setStatus(text, isError) {
   const el = $('saveStatus');
@@ -402,11 +410,14 @@ function scheduleSave() {
 
 async function saveNow() {
   clearTimeout(saveTimer);
-  if (!dirty) return;
+  if (!dirty || !pageId) return;
   dirty = false;
+  const id = pageId;
   try {
     // put 時 IndexedDB 會複製資料，所以之後筆跡再變動不會影響這次存檔
-    await dbPut({ id: PAGE_ID, background: 'blank', strokes });
+    await dbPut('pages', { id, notebookId: nb.id, background: 'blank', strokes });
+    thumbCache.delete(id);
+    if (!sidebar.hidden) renderThumbs();
     if (!dirty) setStatus('已存檔 ✓');
   } catch (err) {
     dirty = true;
@@ -419,14 +430,42 @@ async function saveNow() {
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
 window.addEventListener('pagehide', saveNow);
 
-async function loadSaved() {
+// ---------- M3：筆記本與頁面 ----------
+const sidebar = $('sidebar');
+
+async function newPageRecord(notebookId) {
+  const p = { id: uid(), notebookId, background: 'blank', strokes: [] };
+  await dbPut('pages', p);
+  return p;
+}
+
+async function newNotebook(name) {
+  const n = { id: uid(), name, createdAt: Date.now(), pageIds: [], lastPageId: null };
+  const p = await newPageRecord(n.id);
+  n.pageIds.push(p.id);
+  n.lastPageId = p.id;
+  await dbPut('notebooks', n);
+  notebooks.push(n);
+  return n;
+}
+
+async function init() {
   try {
-    const page = await dbGet(PAGE_ID);
-    if (page && Array.isArray(page.strokes) && !dirty && !strokes.length) {
-      strokes = page.strokes;
-      redraw();
+    notebooks = (await dbAll('notebooks')).sort((a, b) => a.createdAt - b.createdAt);
+    if (!notebooks.length) {
+      // 第一次使用，或從 M2 升級：把舊的單頁收進預設筆記本
+      const legacy = await dbGet('pages', LEGACY_PAGE_ID);
+      if (legacy) {
+        const n = { id: uid(), name: '我的筆記本', createdAt: Date.now(), pageIds: [legacy.id], lastPageId: legacy.id };
+        await dbPut('pages', { ...legacy, notebookId: n.id });
+        await dbPut('notebooks', n);
+        notebooks.push(n);
+      } else {
+        await newNotebook('我的筆記本');
+      }
     }
-    setStatus(page ? '已讀取 ✓' : '');
+    const savedId = localStorage.getItem('currentNotebook');
+    await openNotebook(notebooks.find((n) => n.id === savedId) || notebooks[0]);
   } catch (err) {
     setStatus('讀取失敗！', true);
     console.error('讀取失敗', err);
@@ -435,13 +474,178 @@ async function loadSaved() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 
-// ---------- M2：匯出 / 匯入備份 ----------
-function exportBackup() {
+async function openNotebook(n) {
+  await saveNow();
+  nb = n;
+  localStorage.setItem('currentNotebook', n.id);
+  await loadPage(n.pageIds.includes(n.lastPageId) ? n.lastPageId : n.pageIds[0]);
+}
+
+async function loadPage(id) {
+  await saveNow();
+  let p = await dbGet('pages', id);
+  if (!p) p = await newPageRecord(nb.id);
+  pageId = p.id;
+  strokes = Array.isArray(p.strokes) ? p.strokes : [];
+  undoStack = []; redoStack = []; current = null; erased = null; activePointerId = null;
+  if (nb.lastPageId !== pageId) { nb.lastPageId = pageId; await dbPut('notebooks', nb); }
+  updateButtons();
+  redraw();
+  updatePageUI();
+  setStatus('');
+}
+
+function pageIndex() { return nb.pageIds.indexOf(pageId); }
+
+function updatePageUI() {
+  $('pageNum').textContent = `${pageIndex() + 1}/${nb.pageIds.length}`;
+  $('prevPage').disabled = pageIndex() <= 0;
+  $('nextPage').disabled = pageIndex() >= nb.pageIds.length - 1;
+  const sel = $('nbSelect');
+  sel.innerHTML = '';
+  for (const n of notebooks) {
+    const o = document.createElement('option');
+    o.value = n.id; o.textContent = n.name;
+    sel.appendChild(o);
+  }
+  sel.value = nb.id;
+  if (!sidebar.hidden) renderThumbs();
+}
+
+async function gotoPage(i) {
+  if (i < 0 || i >= nb.pageIds.length || nb.pageIds[i] === pageId) return;
+  await loadPage(nb.pageIds[i]);
+}
+
+async function addPage() {
+  await saveNow();
+  const p = await newPageRecord(nb.id);
+  nb.pageIds.splice(pageIndex() + 1, 0, p.id);
+  await dbPut('notebooks', nb);
+  await loadPage(p.id);
+}
+
+async function deletePage() {
+  const msg = nb.pageIds.length > 1 ? '刪除這一頁？（無法復原）' : '這是最後一頁，會清空內容並保留空白頁。繼續？';
+  if (!confirm(msg)) return;
+  if (nb.pageIds.length === 1) {
+    strokes = []; undoStack = []; redoStack = [];
+    updateButtons(); redraw(); scheduleSave();
+    return;
+  }
+  const i = pageIndex();
+  const old = pageId;
+  dirty = false; // 這頁要刪了，不用存
+  nb.pageIds.splice(i, 1);
+  await dbPut('notebooks', nb);
+  await dbDel('pages', old);
+  thumbCache.delete(old);
+  pageId = null;
+  await loadPage(nb.pageIds[Math.min(i, nb.pageIds.length - 1)]);
+}
+
+async function createNotebook() {
+  const name = (prompt('新筆記本名稱：', '新筆記本') || '').trim();
+  if (!name) return;
+  await saveNow();
+  const n = await newNotebook(name);
+  await openNotebook(n);
+}
+
+async function renameNotebook() {
+  const name = (prompt('筆記本名稱：', nb.name) || '').trim();
+  if (!name) return;
+  nb.name = name;
+  await dbPut('notebooks', nb);
+  updatePageUI();
+}
+
+async function deleteNotebook() {
+  if (!confirm(`刪除筆記本「${nb.name}」和裡面全部 ${nb.pageIds.length} 頁？（無法復原，建議先匯出備份）`)) return;
+  dirty = false;
+  const gone = nb;
+  for (const id of gone.pageIds) { await dbDel('pages', id); thumbCache.delete(id); }
+  await dbDel('notebooks', gone.id);
+  notebooks = notebooks.filter((n) => n !== gone);
+  if (!notebooks.length) await newNotebook('我的筆記本');
+  pageId = null;
+  await openNotebook(notebooks[0]);
+}
+
+// ---------- 縮圖列表 ----------
+const THUMB_W = 140;
+
+async function makeThumb(id) {
+  let sts;
+  if (id === pageId) sts = strokes;
+  else {
+    const p = await dbGet('pages', id);
+    sts = (p && p.strokes) || [];
+  }
+  const w = window.innerWidth, h = window.innerHeight;
+  const dpr = 2;
+  const c = document.createElement('canvas');
+  c.width = THUMB_W * dpr;
+  c.height = Math.round(THUMB_W * (h / w) * dpr);
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, c.width, c.height);
+  x.scale(c.width / w, c.height / h);
+  for (const s of sts) drawStroke(s, x);
+  return c;
+}
+
+let thumbRun = 0;
+async function renderThumbs() {
+  const run = ++thumbRun;
+  const box = $('thumbs');
+  box.innerHTML = '';
+  const cells = nb.pageIds.map((id, i) => {
+    const cell = document.createElement('div');
+    cell.className = 'thumb' + (id === pageId ? ' active' : '');
+    const label = document.createElement('span');
+    label.textContent = i + 1;
+    cell.appendChild(label);
+    cell.addEventListener('click', () => gotoPage(i));
+    box.appendChild(cell);
+    return { id, cell };
+  });
+  for (const { id, cell } of cells) {
+    // 目前頁面的縮圖永遠重畫（內容可能剛改過）
+    let c = id === pageId ? null : thumbCache.get(id);
+    if (!c) { c = await makeThumb(id); if (id !== pageId) thumbCache.set(id, c); }
+    if (run !== thumbRun) return; // 已經有更新的渲染
+    cell.prepend(c);
+  }
+  const act = box.querySelector('.thumb.active');
+  if (act) act.scrollIntoView({ block: 'nearest' });
+}
+
+$('sidebarBtn').addEventListener('click', () => {
+  sidebar.hidden = !sidebar.hidden;
+  $('sidebarBtn').classList.toggle('active', !sidebar.hidden);
+  if (!sidebar.hidden) renderThumbs();
+});
+$('prevPage').addEventListener('click', () => gotoPage(pageIndex() - 1));
+$('nextPage').addEventListener('click', () => gotoPage(pageIndex() + 1));
+$('addPage').addEventListener('click', addPage);
+$('delPage').addEventListener('click', deletePage);
+$('nbSelect').addEventListener('change', (e) => openNotebook(notebooks.find((n) => n.id === e.target.value)));
+$('nbNew').addEventListener('click', createNotebook);
+$('nbRename').addEventListener('click', renameNotebook);
+$('nbDelete').addEventListener('click', deleteNotebook);
+
+// ---------- 匯出 / 匯入備份 ----------
+// v2：{ app, version: 2, notebooks: [...], pages: [...] }（全部筆記本）
+// v1：{ app, version: 1, pages: [{ strokes }] }（舊的單頁備份，取代目前這一頁）
+async function exportBackup() {
+  await saveNow();
   const data = {
     app: 'guitar-notes',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    pages: [{ id: PAGE_ID, background: 'blank', strokes }],
+    notebooks: await dbAll('notebooks'),
+    pages: await dbAll('pages'),
   };
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -461,15 +665,43 @@ function validStrokes(list) {
     s && typeof s.color === 'string' && typeof s.width === 'number' &&
     Array.isArray(s.points) && s.points.every((p) => Array.isArray(p) && p.length >= 2 && p.every((n) => typeof n === 'number')));
 }
+const fixPoints = (list) => list.map((s) => ({ ...s, points: s.points.map((p) => (p.length < 3 ? [p[0], p[1], 0.5] : p)) }));
 
 async function importBackup(file) {
   try {
     const data = JSON.parse(await file.text());
-    const page = data && data.app === 'guitar-notes' && Array.isArray(data.pages) && data.pages[0];
+    if (!data || data.app !== 'guitar-notes' || !Array.isArray(data.pages)) throw new Error('格式不符');
+
+    if (data.version >= 2) {
+      if (!Array.isArray(data.notebooks) || !data.pages.every((p) => validStrokes(p.strokes))) throw new Error('格式不符');
+      if (!confirm(`匯入 ${data.notebooks.length} 個筆記本（會新增進來，不會覆蓋現有的）。繼續？`)) return;
+      await saveNow();
+      const pageMap = new Map(data.pages.map((p) => [p.id, p]));
+      let first = null;
+      for (const src of data.notebooks) {
+        const n = { id: uid(), name: src.name + '（匯入）', createdAt: Date.now(), pageIds: [], lastPageId: null };
+        for (const pid of src.pageIds || []) {
+          const sp = pageMap.get(pid);
+          if (!sp) continue;
+          const p = { id: uid(), notebookId: n.id, background: sp.background || 'blank', strokes: fixPoints(sp.strokes) };
+          await dbPut('pages', p);
+          n.pageIds.push(p.id);
+        }
+        if (!n.pageIds.length) n.pageIds.push((await newPageRecord(n.id)).id);
+        n.lastPageId = n.pageIds[0];
+        await dbPut('notebooks', n);
+        notebooks.push(n);
+        first = first || n;
+      }
+      if (first) await openNotebook(first);
+      return;
+    }
+
+    const page = data.pages[0];
     if (!page || !validStrokes(page.strokes)) throw new Error('格式不符');
-    if (strokes.length && !confirm('匯入會取代目前這一頁的內容（可以按「復原」救回）。繼續？')) return;
+    if (strokes.length && !confirm('這是舊版單頁備份，會取代目前這一頁的內容（可以按「復原」救回）。繼續？')) return;
     const before = strokes.slice();
-    strokes = page.strokes.map((s) => ({ ...s, points: s.points.map((p) => (p.length < 3 ? [p[0], p[1], 0.5] : p)) }));
+    strokes = fixPoints(page.strokes);
     pushUndo({ type: 'replace', before, after: strokes.slice() });
     redraw();
     saveNow();
@@ -491,4 +723,4 @@ updateWidthDot();
 updateEraserDot();
 setTool('pen');
 resize();
-loadSaved();
+init();
