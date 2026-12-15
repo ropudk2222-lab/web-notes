@@ -1,4 +1,4 @@
-// M1：能寫字的單頁
+// M1：能寫字的單頁 + M2：自動存檔（IndexedDB）與備份（JSON）
 // 資料模型：stroke = { tool, color, width, points: [[x, y, pressure], ...] }
 // 筆跡存成點列表（不是圖片），之後才能復原、擦除、縮放。
 
@@ -221,6 +221,7 @@ function pushUndo(action) {
   undoStack.push(action);
   redoStack = [];
   updateButtons();
+  scheduleSave();
 }
 
 function undo() {
@@ -236,6 +237,7 @@ function undo() {
   redoStack.push(a);
   updateButtons();
   redraw();
+  scheduleSave();
 }
 
 function redo() {
@@ -251,6 +253,7 @@ function redo() {
   undoStack.push(a);
   updateButtons();
   redraw();
+  scheduleSave();
 }
 
 function clearAll() {
@@ -343,8 +346,149 @@ document.addEventListener('touchmove', (e) => {
   if (!e.target.closest('#toolbar')) e.preventDefault();
 }, { passive: false });
 
+
+// ---------- M2：儲存（IndexedDB） ----------
+// pages 資料表：{ id, background, strokes }。M3 做多頁時沿用同一張表。
+const DB_NAME = 'guitar-notes';
+const PAGE_ID = 'page-1';
+let dbPromise = null;
+let saveTimer = null;
+let dirty = false;
+
+function openDB() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('pages', { keyPath: 'id' });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  return dbPromise;
+}
+
+async function dbPut(page) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('pages', 'readwrite');
+    tx.objectStore('pages').put(page);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function dbGet(id) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction('pages').objectStore('pages').get(id);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function setStatus(text, isError) {
+  const el = $('saveStatus');
+  el.textContent = text;
+  el.classList.toggle('error', !!isError);
+}
+
+function scheduleSave() {
+  dirty = true;
+  setStatus('未存檔…');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 600);
+}
+
+async function saveNow() {
+  clearTimeout(saveTimer);
+  if (!dirty) return;
+  dirty = false;
+  try {
+    // put 時 IndexedDB 會複製資料，所以之後筆跡再變動不會影響這次存檔
+    await dbPut({ id: PAGE_ID, background: 'blank', strokes });
+    if (!dirty) setStatus('已存檔 ✓');
+  } catch (err) {
+    dirty = true;
+    setStatus('存檔失敗！', true);
+    console.error('存檔失敗', err);
+  }
+}
+
+// 切到背景或關閉頁面前立刻存（iPad Safari 不保證會觸發 beforeunload）
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+window.addEventListener('pagehide', saveNow);
+
+async function loadSaved() {
+  try {
+    const page = await dbGet(PAGE_ID);
+    if (page && Array.isArray(page.strokes) && !dirty && !strokes.length) {
+      strokes = page.strokes;
+      redraw();
+    }
+    setStatus(page ? '已讀取 ✓' : '');
+  } catch (err) {
+    setStatus('讀取失敗！', true);
+    console.error('讀取失敗', err);
+  }
+  // 請瀏覽器盡量不要自動清除本站資料
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
+
+// ---------- M2：匯出 / 匯入備份 ----------
+function exportBackup() {
+  const data = {
+    app: 'guitar-notes',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    pages: [{ id: PAGE_ID, background: 'blank', strokes }],
+  };
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  a.href = url;
+  a.download = `guitar-notes-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function validStrokes(list) {
+  return Array.isArray(list) && list.every((s) =>
+    s && typeof s.color === 'string' && typeof s.width === 'number' &&
+    Array.isArray(s.points) && s.points.every((p) => Array.isArray(p) && p.length >= 2 && p.every((n) => typeof n === 'number')));
+}
+
+async function importBackup(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    const page = data && data.app === 'guitar-notes' && Array.isArray(data.pages) && data.pages[0];
+    if (!page || !validStrokes(page.strokes)) throw new Error('格式不符');
+    if (strokes.length && !confirm('匯入會取代目前這一頁的內容（可以按「復原」救回）。繼續？')) return;
+    const before = strokes.slice();
+    strokes = page.strokes.map((s) => ({ ...s, points: s.points.map((p) => (p.length < 3 ? [p[0], p[1], 0.5] : p)) }));
+    pushUndo({ type: 'replace', before, after: strokes.slice() });
+    redraw();
+    saveNow();
+  } catch (err) {
+    alert('匯入失敗：這不是有效的備份檔。\n' + err.message);
+  }
+}
+
+$('export').addEventListener('click', exportBackup);
+$('import').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) importBackup(f);
+});
+
 updateButtons();
 updateWidthDot();
 updateEraserDot();
 setTool('pen');
 resize();
+loadSaved();

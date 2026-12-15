@@ -83,3 +83,6 @@ html, body {
   display: none;
   z-index: 5;
 }
+
+#saveStatus { font-size: 12px; color: #888; white-space: nowrap; min-width: 52px; }
+#saveStatus.error { color: #d32f2f; }
