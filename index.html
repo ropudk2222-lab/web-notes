@@ -12,6 +12,9 @@
 
 <div id="toolbar">
   <button id="pen" class="tool active" title="筆">✏️</button>
+  <button id="lasso" class="tool" title="套索：圈起筆跡後可移動或刪除">➰</button>
+  <button id="select" class="tool" title="選取：點一下選物件（印章整組一起選），按住拖曳移動">👆</button>
+  <button id="stamp" class="tool" title="印章：點一下蓋上和弦圖／六線譜（按住可拖曳調整位置）">🔖</button>
   <button id="eraser" class="tool" title="橡皮擦（只擦畫過的部分）">🧽</button>
   <button id="strokeEraser" class="tool" title="筆跡橡皮擦（碰到就刪整條）">❌</button>
   <span class="sep"></span>
@@ -20,6 +23,12 @@
   <span id="penSize" class="group">
     <input id="width" type="range" min="1" max="40" step="0.5" value="3" title="筆的粗細">
     <span id="widthDot"></span>
+  </span>
+  <span id="stampPick" class="group" hidden>
+    <select id="stampSelect" title="印章種類">
+      <option value="chord">和弦圖</option>
+      <option value="tab">六線譜</option>
+    </select>
   </span>
   <span id="eraserSize" class="group" hidden>
     <input id="eraserWidth" type="range" min="4" max="80" step="1" value="10" title="橡皮擦大小">
@@ -30,7 +39,13 @@
   <button id="prevPage" title="上一頁">◀</button>
   <span id="pageNum">1/1</span>
   <button id="nextPage" title="下一頁">▶</button>
-  <button id="addPage" title="在後面新增一頁">＋</button>
+  <button id="addPage" title="在後面新增一頁（背景用右邊的選單選）">＋</button>
+  <select id="bgSelect" title="新增頁面的背景">
+    <option value="blank">空白</option>
+    <option value="staff">六線譜</option>
+    <option value="chords">和弦圖</option>
+  </select>
+  <button id="zoomReset" title="回到適合寬度（兩指捏合縮放、兩指拖曳平移）">100%</button>
   <span class="sep"></span>
   <button id="undo" title="復原">↩︎</button>
   <button id="redo" title="重做">↪︎</button>
@@ -56,8 +71,12 @@
     <button id="nbDelete" title="刪除筆記本">🗑</button>
   </div>
   <div id="thumbs"></div>
+  <button id="importPdf" class="sb-btn">匯入 PDF 樂譜</button>
+  <input id="pdfFile" type="file" accept="application/pdf,.pdf" hidden>
   <button id="delPage" class="sb-foot">刪除目前這一頁</button>
 </div>
+
+<div id="selBar" hidden><button id="selDelete">🗑 刪除選取</button></div>
 
 <div id="ring"></div>
 
